@@ -63,6 +63,17 @@ __published:	// IDE-managed Components
 	TValueListEditor *VLEdicao;
 	TButton *BtnAplicar;
 	TButton *BtnRecarregar;
+	TLabel *LblMover;
+	TEdit *EdtMoverXo;
+	TEdit *EdtMoverYo;
+	TEdit *EdtMoverZo;
+	TButton *BtnMover;
+	TLabel *LblLancamento;
+	TEdit *EdtVelocidade;
+	TEdit *EdtAngulo;
+	TButton *BtnLancar;
+	TTimer *TmrLancamento;
+	TCheckBox *ChkIluminacao;
 	TSaveDialog *SaveDialog1;
 	TOpenDialog *OpenDialog1;
 	void __fastcall FormCreate(TObject *Sender);
@@ -96,7 +107,22 @@ __published:	// IDE-managed Components
 	void __fastcall BtnExtrudarClick(TObject *Sender);
 	void __fastcall ChkSelecionarClick(TObject *Sender);
 	void __fastcall BtnLimparSelecaoClick(TObject *Sender);
+	void __fastcall BtnMoverClick(TObject *Sender);
+	void __fastcall BtnLancarClick(TObject *Sender);
+	void __fastcall TmrLancamentoTimer(TObject *Sender);
+	void __fastcall ChkIluminacaoClick(TObject *Sender);
 private:	// User declarations
+
+	// lancamento balistico, como o Lancar do EixoXY: o desenho segue a trajetoria
+	// girando nos tres eixos e no fim volta para a posicao e os angulos de partida
+	bool Lancando;
+	long double Vo_Lancamento;			// velocidade inicial
+	long double Angulo_Lancamento;		// radianos
+	unsigned long long Inicio_Lancamento;	// GetTickCount64 do clique em Lancar
+	long double ABT_Partida[3];			// Alpha, Beta e Teta antes do lancamento
+	long double LancX,LancY;			// posicao na tela 1920x1080 do EixoXY, em fracao (0..1)
+	void Lancamento();
+	void TerminaLancamento(bool Mensagem);
 
 	// um vertice que pode ser arrastado: a figura (Tipo, Indice) e qual ponto dela.
 	// Linha: 0=M, 1=L. Quadrilatero: 0=M, 1=L, 2=M2, 3=L2.
@@ -112,6 +138,11 @@ private:	// User declarations
 	long double InicioArraste[3];		// onde ele estava, para o Esc desfazer
 	bool TemVerticeSobMouse;
 	VerticeFigura VerticeSobMouse;		// vertice debaixo do mouse (cursor de mao)
+	// vertices das figuras selecionadas que estao no mesmo lugar do arrastado:
+	// andam juntos (o canto comum de duas linhas, as faces de uma extrusao)
+	std::vector<VerticeFigura> VerticesJuntos;
+	std::vector<std::array<long double,3> > InicioJuntos;	// onde estavam, para o Esc
+	bool ArrasteComecou;				// passou de 4 pixels: e arraste, nao clique
 
 	// valores como foram carregados no VLEdicao: o Aplicar compara com eles para
 	// saber se um ponto foi mudado pelo Vetor/Alpha (polar) ou pelo Xo/Yo
@@ -174,6 +205,16 @@ private:	// User declarations
 	PontoTela RetInicio,RetFim;			// cantos do retangulo de selecao
 	bool TemCursor;
 
+	// arraste das figuras selecionadas (Selecionar figuras): elas andam no plano da tela
+	bool MovendoSelecao;				// botao esquerdo apertado numa figura da colecao
+	bool SelecaoMoveu;					// passou de 4 pixels: e arraste, nao clique
+	int InicioMoverX,InicioMoverY;		// onde o botao foi apertado (pixels)
+	PontoTela InicioMover;				// posicao do mouse quando o botao foi apertado
+	long double TotalMovido[3];			// quanto a selecao ja andou, para o Esc desfazer
+	bool TemAncora;						// a selecao encaixa por este vertice dela
+	long double AncoraMover[3];			// o vertice da selecao mais perto do clique (no mundo)
+	std::vector<VerticeFigura> VerticesDaColecao;	// o encaixe nao gruda na propria selecao
+
 	Duplicador Duplicacao;				// originais, plano e copias deste desenho (Dup. Teta / Dup. Alpha)
 	bool ComecoDuplicacao;				// a proxima duplicacao comeca do desenho de agora
 
@@ -195,13 +236,18 @@ private:	// User declarations
 
 	void GravaLinha();
 	void GravaQuadrilatero();
-	void GravaElipse();
+	bool GravaElipse();
 	void CancelaFigura();
 	void Duplica(TipoGiro Tipo);
+	void DuplicaSelecao(int Eixo,long double Angulo);
+	void AdicionaLinha(const long double P[2][3],COLORREF Cor);
+	void MoveFiguras(const std::vector<ItemFigura> &Alvos,const long double d[3]);
+	void AlvosDaSelecao(std::vector<ItemFigura> &Alvos);
 	void Gira(int Eixo,long double Angulo);
 	void NovoDesenho(Name_Arquivos::Objetos *Novo);
 	void Status(const UnicodeString &Texto);
 
+	void ConfiguraLuz();
 	void DesenhaEixos();
 	void DesenhaLinhas();
 	void DesenhaQuadrilateros();
@@ -229,8 +275,12 @@ private:	// User declarations
 	void ParaTela(const long double xyz[3],long double s[3]);
 	void DaTela(long double h,long double v,long double Prof,long double xyz[3]);
 	void ListaVerticesSelecionados(std::vector<VerticeFigura> &Vertices);
-	bool AchaVertice(int X,int Y,VerticeFigura &V,const VerticeFigura *Ignora=NULL,bool SoSelecionadas=false);
-	PontoTela PontoComEncaixe(int X,int Y,const VerticeFigura *Ignora=NULL);
+	bool AchaVertice(int X,int Y,VerticeFigura &V,const std::vector<VerticeFigura> *Ignora=NULL,bool SoSelecionadas=false);
+	PontoTela PontoComEncaixe(int X,int Y,const std::vector<VerticeFigura> *Ignora=NULL);
+	void PixelDaTela(long double h,long double v,long double &X,long double &Y);
+	bool VerticesVisiveis();
+	void VerticesDasFiguras(const std::vector<ItemFigura> &Itens,std::vector<VerticeFigura> &Vertices);
+	void ComecaArrasteVertice(const VerticeFigura &V,int X,int Y);
 	void DesenhaEncaixe();
 
 	EstadoDesenho CapturaEstado();

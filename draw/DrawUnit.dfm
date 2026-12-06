@@ -191,7 +191,10 @@ object DrawOpenGL: TDrawOpenGL
       Top = 36
       Width = 62
       Height = 26
+      Hint = 'Copia as figuras selecionadas girando em volta do eixo Zo'
       Caption = 'Dup. Teta'
+      ParentShowHint = False
+      ShowHint = True
       TabOrder = 13
       OnClick = BtnDupTetaClick
     end
@@ -200,7 +203,10 @@ object DrawOpenGL: TDrawOpenGL
       Top = 36
       Width = 62
       Height = 26
+      Hint = 'Copia as figuras selecionadas girando em volta do eixo Xo'
       Caption = 'Dup. Alpha'
+      ParentShowHint = False
+      ShowHint = True
       TabOrder = 14
       OnClick = BtnDupAlphaClick
     end
@@ -333,7 +339,7 @@ object DrawOpenGL: TDrawOpenGL
       Left = 4
       Top = 24
       Width = 292
-      Height = 478
+      Height = 370
       Anchors = [akLeft, akTop, akRight, akBottom]
       TabOrder = 0
       TitleCaptions.Strings = (
@@ -363,6 +369,134 @@ object DrawOpenGL: TDrawOpenGL
       TabOrder = 2
       OnClick = BtnRecarregarClick
     end
+    object ChkIluminacao: TCheckBox
+      Left = 196
+      Top = 513
+      Width = 100
+      Height = 19
+      Hint = 'Luz e sombra nas faces (quadril'#225'teros e extrus'#245'es)'
+      Anchors = [akLeft, akBottom]
+      Caption = 'Ilumina'#231#227'o'
+      Checked = True
+      ParentShowHint = False
+      ShowHint = True
+      State = cbChecked
+      TabOrder = 10
+      OnClick = ChkIluminacaoClick
+    end
+    object LblMover: TLabel
+      Left = 6
+      Top = 400
+      Width = 288
+      Height = 15
+      Anchors = [akLeft, akBottom]
+      AutoSize = False
+      Caption = 'Mover selecionadas:  '#916'Xo   '#916'Yo   '#916'Zo'
+    end
+    object EdtMoverXo: TEdit
+      Left = 4
+      Top = 420
+      Width = 60
+      Height = 23
+      Hint = 'Deslocamento em Xo'
+      Anchors = [akLeft, akBottom]
+      ParentShowHint = False
+      ShowHint = True
+      TabOrder = 3
+      Text = '0'
+    end
+    object EdtMoverYo: TEdit
+      Left = 68
+      Top = 420
+      Width = 60
+      Height = 23
+      Hint = 'Deslocamento em Yo'
+      Anchors = [akLeft, akBottom]
+      ParentShowHint = False
+      ShowHint = True
+      TabOrder = 4
+      Text = '0'
+    end
+    object EdtMoverZo: TEdit
+      Left = 132
+      Top = 420
+      Width = 60
+      Height = 23
+      Hint = 'Deslocamento em Zo'
+      Anchors = [akLeft, akBottom]
+      ParentShowHint = False
+      ShowHint = True
+      TabOrder = 5
+      Text = '0'
+    end
+    object BtnMover: TButton
+      Left = 196
+      Top = 419
+      Width = 96
+      Height = 25
+      Hint =
+        'Move as figuras selecionadas (sem sele'#231#227'o, a escolhida na lista' +
+        ') pelo deslocamento'
+      Anchors = [akLeft, akBottom]
+      Caption = 'Mover'
+      ParentShowHint = False
+      ShowHint = True
+      TabOrder = 6
+      OnClick = BtnMoverClick
+    end
+    object LblLancamento: TLabel
+      Left = 6
+      Top = 450
+      Width = 288
+      Height = 15
+      Anchors = [akLeft, akBottom]
+      AutoSize = False
+      Caption = 'Lan'#231'amento:  Vo          '#194'ngulo ('#176')'
+    end
+    object EdtVelocidade: TEdit
+      Left = 4
+      Top = 470
+      Width = 60
+      Height = 23
+      Hint = 'Velocidade inicial (a mesma do EixoXY)'
+      Anchors = [akLeft, akBottom]
+      ParentShowHint = False
+      ShowHint = True
+      TabOrder = 7
+      Text = '100'
+    end
+    object EdtAngulo: TEdit
+      Left = 68
+      Top = 470
+      Width = 60
+      Height = 23
+      Hint = 'Angulo do lancamento, em graus'
+      Anchors = [akLeft, akBottom]
+      ParentShowHint = False
+      ShowHint = True
+      TabOrder = 8
+      Text = '60'
+    end
+    object BtnLancar: TButton
+      Left = 132
+      Top = 469
+      Width = 160
+      Height = 25
+      Hint = 'Lan'#231'a o desenho como o Lan'#231'ar do EixoXY (Esc interrompe)'
+      Anchors = [akLeft, akBottom]
+      Caption = 'Lan'#231'ar'
+      ParentShowHint = False
+      ShowHint = True
+      TabOrder = 9
+      OnClick = BtnLancarClick
+    end
+  end
+  object TmrLancamento: TTimer
+    Enabled = False
+    Interval = 16
+    OnTimer = TmrLancamentoTimer
+    Left = 200
+    Top = 100
   end
   object SaveDialog1: TSaveDialog
     Left = 40

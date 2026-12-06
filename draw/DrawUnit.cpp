@@ -76,6 +76,63 @@ static long double Modulo(const long double v[3]){
 	return std::hypot(std::hypot(v[0],v[1]),v[2]);
 }
 
+// gira o ponto em volta do eixo Zo do mundo (que passa pela origem)
+static void GiraEmZo(long double p[3],long double Angulo){
+	const long double c=std::cos(Angulo),s=std::sin(Angulo);
+	const long double x=p[0],y=p[1];
+	p[0]=x*c-y*s;
+	p[1]=x*s+y*c;
+}
+
+// gira p em volta de um eixo do mundo: 0 = Xo (Alpha), 2 = Zo (Teta)
+static void GiraNoEixo(long double p[3],int Eixo,long double Angulo){
+	if(Eixo==2){
+		GiraEmZo(p,Angulo);
+		return;
+	}
+	const long double c=std::cos(Angulo),s=std::sin(Angulo);
+	const long double y=p[1],z=p[2];
+	p[1]=y*c-z*s;
+	p[2]=y*s+z*c;
+}
+
+// Elipse pelo centro C, pela ponta do eixo A (PA) e por um ponto PB da largura: o
+// plano dos tres pontos pode estar em qualquer posicao no espaco. A e a distancia
+// C-PA, B a distancia de PB a reta do eixo A. G recebe o giro proprio da elipse
+// (colunas: direcao do A, direcao do B e a normal), para uma elipse no plano XY.
+// false: os tres pontos estao numa reta (nao formam um plano).
+static bool ElipsePorTresPontos(const long double C[3],const long double PA[3],const long double PB[3],
+								long double &A,long double &B,long double G[3][3]){
+	long double u[3],v[3],w[3];
+	for(int k=0;k<3;k++){
+		u[k]=PA[k]-C[k];
+		w[k]=PB[k]-C[k];
+	}
+	A=Modulo(u);
+	if(A<1e-9L)
+		return false;
+	for(int k=0;k<3;k++)
+		u[k]/=A;
+
+	// a parte de C-PB perpendicular ao eixo A da a direcao e o tamanho do B
+	const long double t=u[0]*w[0]+u[1]*w[1]+u[2]*w[2];
+	for(int k=0;k<3;k++)
+		v[k]=w[k]-t*u[k];
+	B=Modulo(v);
+	if(B<1e-9L)
+		return false;
+	for(int k=0;k<3;k++)
+		v[k]/=B;
+
+	const long double n[3]={u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]};
+	for(int l=0;l<3;l++){
+		G[l][0]=u[l];
+		G[l][1]=v[l];
+		G[l][2]=n[l];
+	}
+	return true;
+}
+
 // a cor escurecida conforme a direcao n da face: sem isso um solido de uma cor so
 // viraria uma mancha, porque o desenho nao usa iluminacao do OpenGL
 static COLORREF CorSombreada(COLORREF Cor,const long double n[3]){
@@ -143,6 +200,18 @@ __fastcall TDrawOpenGL::TDrawOpenGL(TComponent* Owner)
 	EstadoAntesArraste.ComecoDuplicacao=true;
 	SelecionandoRet=false;
 	RetInicio=RetFim=Cursor;
+	MovendoSelecao=SelecaoMoveu=false;
+	InicioMoverX=InicioMoverY=0;
+	InicioMover=Cursor;
+	TotalMovido[0]=TotalMovido[1]=TotalMovido[2]=0;
+	TemAncora=false;
+	AncoraMover[0]=AncoraMover[1]=AncoraMover[2]=0;
+	ArrasteComecou=false;
+	Lancando=false;
+	Vo_Lancamento=Angulo_Lancamento=0;
+	Inicio_Lancamento=0;
+	ABT_Partida[0]=ABT_Partida[1]=ABT_Partida[2]=0;
+	LancX=LancY=0.5L;
 }
 //---------------------------------------------------------------------------
 
@@ -170,6 +239,8 @@ void __fastcall TDrawOpenGL::FormCreate(TObject *Sender)
 
 void __fastcall TDrawOpenGL::FormDestroy(TObject *Sender)
 {
+	TmrLancamento->Enabled=false;
+	Lancando=false;
 	FinalizaGL();
 	delete[] Desenho;			// criado com new Objetos[1]()
 	Desenho=NULL;
@@ -394,46 +465,234 @@ void TDrawOpenGL::GravaQuadrilatero(){
 	Duplicacao.GuardaPlanoQuad(Novo,PlanoAtual());
 }
 
-// circulo (A=B) no plano da visao: o primeiro clique e o centro, o segundo da o raio
-void TDrawOpenGL::GravaElipse(){
+// Elipse girada no espaco, em tres cliques: o centro, a ponta do eixo A e a largura
+// (eixo B). Cada clique guarda o ponto do mundo (com o encaixe e o "fixo" daquele
+// momento): o plano da elipse e o dos tres pontos, em qualquer direcao.
+// false: os tres pontos estao numa reta.
+bool TDrawOpenGL::GravaElipse(){
+
+	long double C[3],PA[3],PB[3],A,B,G[3][3];
+	TelaParaMundo(Cliques[0],C);
+	TelaParaMundo(Cliques[1],PA);
+	TelaParaMundo(Cliques[2],PB);
+	if(!ElipsePorTresPontos(C,PA,PB,A,B,G))
+		return false;
 
 	Elipse *Elipses=Desenho[0].Elipse_Atr;
 	const int Novo=Elipses->GetContadorCircle_Atr();
-	long double Centro[3];
-
-	TelaParaMundo(Cliques[0],Centro);
-	const long double A=std::hypot(Cliques[1].h-Cliques[0].h,Cliques[1].v-Cliques[0].v);
-
 	Elipses->AlocaElipse_Atr(Novo+1);
 
 	Elipses->SetA_Atr(A,Novo);
-	Elipses->SetB_Atr(A,Novo);
+	Elipses->SetB_Atr(B,Novo);
 	Elipses->SetAZo_Atr(0,Novo);
 	Elipses->SetBZo_Atr(0,Novo);
 
-	// o circulo fica no plano da tela: o centro e guardado antes do giro da visao (R*p,
-	// no plano do TipoElipse) e o giro proprio da elipse e Rt (AnguloY=-Alpha,
-	// AnguloZ=-Beta e AnguloX=-Teta; veja GiroDaElipse)
-	const long double *ABT=Desenho[0].GetAlpha_B_T();
-	const VisaoTela T=MontaVisaoTela(ABT[0],ABT[1],ABT[2],Visao());
+	// montada no plano XY (tipo 0) e levada ao plano dos cliques pelo giro proprio G:
+	// o centro guardado e o de antes do giro, Local = Gt*C (G e ortogonal)
 	long double Local[3];
-	for(int l=0;l<3;l++)
-		Local[l]=T.R[l][0]*Centro[0]+T.R[l][1]*Centro[1]+T.R[l][2]*Centro[2];
-
-	// tipo 0 = plano XY, 1 = XZ, 2 = YZ: o plano da visao em que foi desenhada
-	Elipses->SetTipoElipse_Atr(Visao(),Novo);
+	for(int c=0;c<3;c++)
+		Local[c]=G[0][c]*C[0]+G[1][c]*C[1]+G[2][c]*C[2];
+	Elipses->SetTipoElipse_Atr(0,Novo);
 	Elipses->SetCX(Local[0],Novo);
 	Elipses->SetCY(Local[1],Novo);
 	Elipses->SetCZ(Local[2],Novo);
 	Elipses->SetCenter_Atr(Local[0],Local[1],Local[2],Novo);
 
-	Elipses->Set_AnguloX(-ABT[2],Novo);
-	Elipses->Set_AnguloY(-ABT[0],Novo);
-	Elipses->Set_AnguloZ(-ABT[1],Novo);
+	long double AX,AY,AZ;
+	AngulosDoGiro(G,&AX,&AY,&AZ);
+	Elipses->Set_AnguloX(AX,Novo);
+	Elipses->Set_AnguloY(AY,Novo);
+	Elipses->Set_AnguloZ(AZ,Novo);
 	Elipses->SetColor_Circle_Atr(CBCor->Selected,Novo);
 
 	Elipses->SetContadorCircle_Atr(Novo+1);
 	Duplicacao.GuardaPlanoCircle(Novo,PlanoAtual());
+	return true;
+}
+
+// linha nova com as pontas P (no mundo) e sem giro proprio
+void TDrawOpenGL::AdicionaLinha(const long double P[2][3],COLORREF Cor){
+
+	Line *Lines=Desenho[0].Lines_Atr;
+	const int Novo=Lines->GetContador_Line();
+	std::array<PontoPolar,2> Pontas;
+	for(int k=0;k<2;k++){
+		Pontas[k].Xo=P[k][0];
+		Pontas[k].Yo=P[k][1];
+		Pontas[k].Zo=P[k][2];
+		EixoXo(Pontas[k].Xo,Pontas[k].Yo,0,&Pontas[k].Alpha,&Pontas[k].Vetor);
+	}
+	Lines->Alocando_Line(Novo+1);
+	GravarPontas(Lines,Novo,Pontas);
+	Lines->SetCor_Line(Cor,Novo);
+	Lines->Set_AngluloTeta(0,Novo);
+	Lines->Set_AngluloAlpha(0,Novo);
+	Lines->SetContador_Line(Novo+1);
+	Duplicacao.GuardaPlanoLine(Novo,PlanoAtual());
+}
+
+// Dup. Teta (Eixo 2 = Zo) e Dup. Alpha (Eixo 0 = Xo): uma copia de cada figura
+// selecionada, girada Angulo em volta do eixo do mundo. So as selecionadas sao
+// duplicadas (a colecao; sem colecao, a escolhida na lista). A selecao passa para
+// as copias, e assim cada clique gira mais um passo a partir da ultima copia.
+void TDrawOpenGL::DuplicaSelecao(int Eixo,long double Angulo){
+
+	const wchar_t *NomeEixo=(Eixo==2)? L"Zo" : L"Xo";
+	std::vector<ItemFigura> Alvos;
+	AlvosDaSelecao(Alvos);
+	if(Alvos.empty()){
+		Status(Format("Selecione as figuras (ou escolha uma na lista) para duplicar em volta do eixo %s",
+			ARRAYOFCONST((UnicodeString(NomeEixo)))));
+		return;
+	}
+
+	const EstadoDesenho Antes=CapturaEstado();
+	std::vector<ItemFigura> Copias;
+
+	for(size_t c=0;c<Alvos.size();c++){
+		const ItemFigura &Item=Alvos[c];
+		if(!FiguraExiste(Item))
+			continue;
+		const int i=Item.Indice;
+		switch(Item.Tipo){
+			case FiguraLinha:{
+				// o giro proprio da linha ja entra nas pontas: a copia fica sem giro proprio
+				long double P[2][3];
+				for(int k=0;k<2;k++){
+					PosicaoVertice(VerticeFigura{FiguraLinha,i,k},P[k]);
+					GiraNoEixo(P[k],Eixo,Angulo);
+				}
+				AdicionaLinha(P,Desenho[0].Lines_Atr->GetCor_Line(i));
+				Copias.push_back(ItemFigura{FiguraLinha,Desenho[0].Lines_Atr->GetContador_Line()-1});
+				break;
+			}
+			case FiguraQuadrilatero:{
+				long double P[4][3];
+				for(int k=0;k<4;k++){
+					PosicaoVertice(VerticeFigura{FiguraQuadrilatero,i,k},P[k]);
+					GiraNoEixo(P[k],Eixo,Angulo);
+				}
+				AdicionaQuad(P,Desenho[0].Quadrilatero->GetCor(i));
+				Copias.push_back(ItemFigura{FiguraQuadrilatero,Desenho[0].Quadrilatero->GetContadorQuadrilatero()-1});
+				break;
+			}
+			case FiguraElipse:{
+				// o giro no eixo entra no giro proprio, G' = R*G: o centro e o formato
+				// guardados sao os do original e a elipse inteira (centro e plano) gira
+				Elipse *Elipses=Desenho[0].Elipse_Atr;
+				long double G[3][3];
+				GiroDaElipse(Elipses->GetAnguloX(i),Elipses->GetAnguloY(i),Elipses->GetAnguloZ(i),G);
+				for(int col=0;col<3;col++){
+					long double Coluna[3]={G[0][col],G[1][col],G[2][col]};
+					GiraNoEixo(Coluna,Eixo,Angulo);
+					for(int l=0;l<3;l++)
+						G[l][col]=Coluna[l];
+				}
+				long double AX,AY,AZ;
+				AngulosDoGiro(G,&AX,&AY,&AZ);
+
+				const int Novo=Elipses->GetContadorCircle_Atr();
+				const long double A=Elipses->GetA_Atr(i),B=Elipses->GetB_Atr(i);
+				const long double AZo=Elipses->GetAZo_Atr(i),BZo=Elipses->GetBZo_Atr(i);
+				const long double CX=Elipses->GetCX(i),CY=Elipses->GetCY(i),CZ=Elipses->GetCZ(i);
+				const int Tipo=Elipses->GetTipoElipse_Atr(i);
+				const COLORREF Cor=Elipses->GetColor_Circle_Atr(i);
+				Elipses->AlocaElipse_Atr(Novo+1);
+				Elipses->SetA_Atr(A,Novo);
+				Elipses->SetB_Atr(B,Novo);
+				Elipses->SetAZo_Atr(AZo,Novo);
+				Elipses->SetBZo_Atr(BZo,Novo);
+				Elipses->SetCX(CX,Novo);
+				Elipses->SetCY(CY,Novo);
+				Elipses->SetCZ(CZ,Novo);
+				Elipses->SetCenter_Atr(CX,CY,CZ,Novo);
+				Elipses->SetTipoElipse_Atr(Tipo,Novo);
+				Elipses->SetColor_Circle_Atr(Cor,Novo);
+				Elipses->Set_AnguloX(AX,Novo);
+				Elipses->Set_AnguloY(AY,Novo);
+				Elipses->Set_AnguloZ(AZ,Novo);
+				Elipses->SetContadorCircle_Atr(Novo+1);
+				Duplicacao.GuardaPlanoCircle(Novo,PlanoAtual());
+				Copias.push_back(ItemFigura{FiguraElipse,Novo});
+				break;
+			}
+		}
+	}
+
+	if(Copias.empty()){
+		Status(Format("Nenhuma figura selecionada para girar em %s",ARRAYOFCONST((UnicodeString(NomeEixo)))));
+		return;
+	}
+	EmpilhaDesfazer(Antes);
+	Colecao=Copias;
+	AtualizaColecao();
+	AtualizaListaFiguras();
+	CancelaFigura();
+	Status(Format("%d copias giradas %.2f° em volta do eixo %s (a selecao passou para elas)",
+		ARRAYOFCONST(((int)Copias.size(),Graus(Angulo),UnicodeString(NomeEixo)))));
+}
+
+// as figuras que o Mover usa: a colecao; sem colecao, a escolhida no CBFiguras
+void TDrawOpenGL::AlvosDaSelecao(std::vector<ItemFigura> &Alvos){
+	Alvos=Colecao;
+	if(Alvos.empty()){
+		ItemFigura Item;
+		if(FiguraSelecionada(Item))
+			Alvos.push_back(Item);
+	}
+}
+
+// desloca as figuras de d (Xo, Yo, Zo do mundo). O deslocamento passa para antes do
+// giro proprio de cada figura, que nao muda.
+void TDrawOpenGL::MoveFiguras(const std::vector<ItemFigura> &Alvos,const long double d[3]){
+
+	for(size_t a=0;a<Alvos.size();a++){
+		const ItemFigura &Item=Alvos[a];
+		if(!FiguraExiste(Item))
+			continue;
+		const int i=Item.Indice;
+		switch(Item.Tipo){
+			case FiguraLinha:{
+				Line *Lines=Desenho[0].Lines_Atr;
+				long double q[3]={d[0],d[1],d[2]};
+				DesfazGiroFigura(q,Lines->GetAnguloTeta(i),Lines->GetAnguloAlpha(i));
+				std::array<PontoPolar,2> P=LerPontas(Lines,i);
+				for(PontoPolar &Q : P){
+					Q.Xo+=q[0];
+					Q.Yo+=q[1];
+					Q.Zo+=q[2];
+					EixoXo(Q.Xo,Q.Yo,0,&Q.Alpha,&Q.Vetor);
+				}
+				GravarPontas(Lines,i,P);
+				break;
+			}
+			case FiguraQuadrilatero:{
+				std::array<PontoPolar,4> C=LerCantos(Desenho[0].Quadrilatero,i);
+				for(PontoPolar &Q : C){
+					Q.Xo+=d[0];
+					Q.Yo+=d[1];
+					Q.Zo+=d[2];
+					EixoXo(Q.Xo,Q.Yo,0,&Q.Alpha,&Q.Vetor);
+				}
+				GravarCantos(Desenho[0].Quadrilatero,i,C);
+				break;
+			}
+			case FiguraElipse:{
+				// o centro guardado e o de antes do giro proprio: anda Gt*d
+				Elipse *Elipses=Desenho[0].Elipse_Atr;
+				long double G[3][3],q[3];
+				GiroDaElipse(Elipses->GetAnguloX(i),Elipses->GetAnguloY(i),Elipses->GetAnguloZ(i),G);
+				for(int c=0;c<3;c++)
+					q[c]=G[0][c]*d[0]+G[1][c]*d[1]+G[2][c]*d[2];
+				const long double CX=Elipses->GetCX(i)+q[0],CY=Elipses->GetCY(i)+q[1],CZ=Elipses->GetCZ(i)+q[2];
+				Elipses->SetCX(CX,i);
+				Elipses->SetCY(CY,i);
+				Elipses->SetCZ(CZ,i);
+				Elipses->SetCenter_Atr(CX,CY,CZ,i);
+				break;
+			}
+		}
+	}
 }
 
 void TDrawOpenGL::CancelaFigura(){
@@ -461,6 +720,8 @@ void TDrawOpenGL::Gira(int Eixo,long double Angulo){
 
 // troca o desenho (limpar ou abrir): o anterior e liberado
 void TDrawOpenGL::NovoDesenho(Objetos *Novo){
+	if(Lancando)
+		TerminaLancamento(false);		// os angulos voltam antes de o desenho ser trocado
 	{
 		const EstadoDesenho Antes=CapturaEstado();
 		if((!Antes.Linhas.empty())||(!Antes.Quads.empty())||(!Antes.Elipses.empty()))
@@ -908,12 +1169,76 @@ void TDrawOpenGL::DaTela(long double h,long double v,long double Prof,long doubl
 		xyz[k]=M[0][k]*h+M[1][k]*v+M[2][k]*Prof;
 }
 
-// o vertice mais perto do mouse, ate 8 pixels
-bool TDrawOpenGL::AchaVertice(int X,int Y,VerticeFigura &V,const VerticeFigura *Ignora,bool SoSelecionadas){
-
+// ponto da visao 2D (unidades do desenho) -> pixel do form
+void TDrawOpenGL::PixelDaTela(long double h,long double v,long double &X,long double &Y){
 	const int Topo=AlturaFerramentas();
-	const long double Cx=(ClientWidth-LarguraEdicao())/2.0L;
-	const long double Cy=Topo+(ClientHeight-Topo)/2.0L;
+	X=(ClientWidth-LarguraEdicao())/2.0L+h*Escala;
+	Y=Topo+(ClientHeight-Topo)/2.0L-v*Escala;
+}
+
+// os vertices aparecem e podem ser arrastados: Editar vertices ou Selecionar figuras
+bool TDrawOpenGL::VerticesVisiveis(){
+	return (ChkEditarVertices->Checked||ChkSelecionar->Checked)&&(!ChkPerspectiva->Checked);
+}
+
+// todos os vertices das figuras dadas
+void TDrawOpenGL::VerticesDasFiguras(const std::vector<ItemFigura> &Itens,std::vector<VerticeFigura> &Vertices){
+	std::vector<VerticeFigura> Todos;
+	ListaVertices(Todos);
+	Vertices.clear();
+	for(size_t k=0;k<Todos.size();k++)
+		for(size_t i=0;i<Itens.size();i++)
+			if((Todos[k].Tipo==Itens[i].Tipo)&&(Todos[k].Indice==Itens[i].Indice)){
+				Vertices.push_back(Todos[k]);
+				break;
+			}
+}
+
+// comeca o arraste do vertice V: os vertices das figuras selecionadas que estao
+// no mesmo lugar dele vao junto
+void TDrawOpenGL::ComecaArrasteVertice(const VerticeFigura &V,int X,int Y){
+
+	Arrastando=true;
+	ArrasteComecou=false;
+	VerticeAtivo=V;
+	InicioMoverX=X;
+	InicioMoverY=Y;
+	EstadoAntesArraste=CapturaEstado();
+	ArrasteMoveu=false;
+	PosicaoVertice(V,InicioArraste);
+	long double s[3];
+	ParaTela(InicioArraste,s);
+	ProfArraste=s[2];				// o vertice anda no plano da tela
+
+	std::vector<VerticeFigura> Selecionados;
+	ListaVerticesSelecionados(Selecionados);
+	VerticesJuntos.clear();
+	InicioJuntos.clear();
+	VerticesJuntos.push_back(V);
+	InicioJuntos.push_back({InicioArraste[0],InicioArraste[1],InicioArraste[2]});
+	for(size_t k=0;k<Selecionados.size();k++){
+		if(MesmoVertice(Selecionados[k],V))
+			continue;
+		long double p[3];
+		PosicaoVertice(Selecionados[k],p);
+		if(std::hypot(std::hypot(p[0]-InicioArraste[0],p[1]-InicioArraste[1]),p[2]-InicioArraste[2])<1e-4L){
+			VerticesJuntos.push_back(Selecionados[k]);
+			InicioJuntos.push_back({p[0],p[1],p[2]});
+		}
+	}
+
+	MouseCapture=true;				// o MouseUp chega mesmo fora da janela
+	CursorDoMouse(crSizeAll);
+	UnicodeString Texto=NomeVertice(V);
+	if(VerticesJuntos.size()>1)
+		Texto+=Format(" (+%d no mesmo lugar)",ARRAYOFCONST(((int)VerticesJuntos.size()-1)));
+	Status(Texto+": arraste para mudar a posicao (Esc desfaz)");
+}
+
+// o vertice mais perto do mouse, ate 8 pixels. Ignora: o encaixe nao gruda nas
+// figuras destes vertices (as que estao sendo arrastadas)
+bool TDrawOpenGL::AchaVertice(int X,int Y,VerticeFigura &V,const std::vector<VerticeFigura> *Ignora,bool SoSelecionadas){
+
 	const long double Raio=8;
 
 	std::vector<VerticeFigura> Vertices;
@@ -925,13 +1250,21 @@ bool TDrawOpenGL::AchaVertice(int X,int Y,VerticeFigura &V,const VerticeFigura *
 	long double Melhor=Raio*Raio;
 	bool Achou=false;
 	for(size_t k=0;k<Vertices.size();k++){
-		if((Ignora!=NULL)&&(Vertices[k].Tipo==Ignora->Tipo)&&(Vertices[k].Indice==Ignora->Indice))
-			continue;					// nao encaixa na propria figura arrastada
-		long double p[3],s[3];
+		bool Pula=false;
+		if(Ignora!=NULL)
+			for(size_t j=0;j<Ignora->size();j++)
+				if((Vertices[k].Tipo==(*Ignora)[j].Tipo)&&(Vertices[k].Indice==(*Ignora)[j].Indice)){
+					Pula=true;			// nao encaixa na propria figura arrastada
+					break;
+				}
+		if(Pula)
+			continue;
+		long double p[3],s[3],px,py;
 		PosicaoVertice(Vertices[k],p);
 		ParaTela(p,s);
-		const long double dx=Cx+s[0]*Escala-X;
-		const long double dy=Cy-s[1]*Escala-Y;
+		PixelDaTela(s[0],s[1],px,py);
+		const long double dx=px-X;
+		const long double dy=py-Y;
 		const long double d2=dx*dx+dy*dy;
 		if(d2<=Melhor){
 			Melhor=d2;
@@ -943,7 +1276,7 @@ bool TDrawOpenGL::AchaVertice(int X,int Y,VerticeFigura &V,const VerticeFigura *
 }
 
 // ponto do mouse; com o Encaixar marcado, gruda no vertice mais perto (ate 8 pixels)
-TDrawOpenGL::PontoTela TDrawOpenGL::PontoComEncaixe(int X,int Y,const VerticeFigura *Ignora){
+TDrawOpenGL::PontoTela TDrawOpenGL::PontoComEncaixe(int X,int Y,const std::vector<VerticeFigura> *Ignora){
 
 	PontoTela P=TelaDoMouse(X,Y);
 	VerticeFigura V;
@@ -1095,7 +1428,7 @@ void TDrawOpenGL::EmpilhaDesfazer(const EstadoDesenho &Antes){
 }
 
 void TDrawOpenGL::Desfazer(){
-	if(Arrastando||PilhaDesfazer.empty())
+	if(Arrastando||MovendoSelecao||PilhaDesfazer.empty())
 		return;
 	PilhaRefazer.push_back(CapturaEstado());
 	const EstadoDesenho E=PilhaDesfazer.back();
@@ -1106,7 +1439,7 @@ void TDrawOpenGL::Desfazer(){
 }
 
 void TDrawOpenGL::Refazer(){
-	if(Arrastando||PilhaRefazer.empty())
+	if(Arrastando||MovendoSelecao||PilhaRefazer.empty())
 		return;
 	PilhaDesfazer.push_back(CapturaEstado());
 	const EstadoDesenho E=PilhaRefazer.back();
@@ -1531,7 +1864,7 @@ void TDrawOpenGL::CursorDoMouse(TCursor Novo){
 // Chamada dentro da matriz da visao.
 void TDrawOpenGL::DesenhaVertices(){
 
-	if(!EditandoVertices())
+	if(!VerticesVisiveis())
 		return;
 
 	std::vector<VerticeFigura> Vertices;
@@ -1605,6 +1938,35 @@ void TDrawOpenGL::DesenhaLinhas(){
 	glEnd();
 }
 
+// Iluminacao: uma luz direcional vinda de cima, da esquerda e da frente (presa a
+// camera, entao o lado de frente fica sempre claro), mais uma luz ambiente fraca e
+// um brilho especular. A cor de cada face e o material (GL_COLOR_MATERIAL) e as
+// duas faces sao iluminadas, porque a ordem dos cantos dos quadrilateros varia.
+// Chamada com a modelview identidade: a posicao fica no espaco da camera.
+void TDrawOpenGL::ConfiguraLuz(){
+
+	const GLfloat Ambiente[4]={0.25f,0.25f,0.28f,1.0f};
+	const GLfloat Difusa[4]={0.85f,0.85f,0.80f,1.0f};
+	const GLfloat Especular[4]={0.45f,0.45f,0.45f,1.0f};
+	const GLfloat Direcao[4]={-0.4f,0.6f,1.0f,0.0f};		// w=0: luz direcional
+	const GLfloat Brilho[4]={0.35f,0.35f,0.35f,1.0f};
+
+	glLightModelfv(GL_LIGHT_MODEL_AMBIENT,Ambiente);
+	glLightModeli(GL_LIGHT_MODEL_TWO_SIDE,GL_TRUE);
+	glLightModeli(GL_LIGHT_MODEL_LOCAL_VIEWER,GL_TRUE);	// o brilho muda com o angulo de visao
+	glLightfv(GL_LIGHT0,GL_DIFFUSE,Difusa);
+	glLightfv(GL_LIGHT0,GL_SPECULAR,Especular);
+	glLightfv(GL_LIGHT0,GL_POSITION,Direcao);
+	glEnable(GL_LIGHT0);
+
+	glColorMaterial(GL_FRONT_AND_BACK,GL_AMBIENT_AND_DIFFUSE);
+	glEnable(GL_COLOR_MATERIAL);
+	glMaterialfv(GL_FRONT_AND_BACK,GL_SPECULAR,Brilho);
+	glMaterialf(GL_FRONT_AND_BACK,GL_SHININESS,32.0f);
+	glShadeModel(GL_SMOOTH);
+	glDisable(GL_LIGHTING);			// so as faces (DesenhaQuadrilateros) ligam a luz
+}
+
 // quadrilateros solidos; o contorno sai na mesma cor para aparecer de lado
 void TDrawOpenGL::DesenhaQuadrilateros(){
 
@@ -1619,17 +1981,37 @@ void TDrawOpenGL::DesenhaQuadrilateros(){
 		Polar3D(Quad->GetLAlpha2(i),Quad->GetLVetor2(i),Quad->GetLZo2(i),Cantos[4*i+3].data());
 	}
 
+	// com a Iluminacao, cada face recebe a luz pela sua normal (as duas faces
+	// sao iluminadas) e a cor dela vira o material
+	const bool Luz=ChkIluminacao->Checked;
+	if(Luz)
+		glEnable(GL_LIGHTING);
+
 	// as faces ficam um pouco atras, para as linhas por cima nao piscarem
 	glEnable(GL_POLYGON_OFFSET_FILL);
 	glPolygonOffset(1,1);
 	glBegin(GL_QUADS);
 	for(int i=0;i<Quantidade;i++){
+		if(Luz){
+			// normal pelas diagonais (M-M2) x (L-L2): vale tambem para cantos fora de um plano
+			const long double *C0=Cantos[4*i+0].data(),*C1=Cantos[4*i+1].data();
+			const long double *C2=Cantos[4*i+2].data(),*C3=Cantos[4*i+3].data();
+			const long double a[3]={C2[0]-C0[0],C2[1]-C0[1],C2[2]-C0[2]};
+			const long double b[3]={C3[0]-C1[0],C3[1]-C1[1],C3[2]-C1[2]};
+			long double n[3]={a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]};
+			const long double Tam=std::sqrt(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]);
+			if(Tam>1e-12L)
+				glNormal3d((double)(n[0]/Tam),(double)(n[1]/Tam),(double)(n[2]/Tam));
+			else
+				glNormal3d(0,0,1);					// face degenerada (uma linha)
+		}
 		CorGL(Quad->GetCor(i));
 		for(int k=0;k<4;k++)
 			Vertice(Cantos[4*i+k].data());
 	}
 	glEnd();
 	glDisable(GL_POLYGON_OFFSET_FILL);
+	glDisable(GL_LIGHTING);						// linhas, elipses e marcas sem luz
 }
 
 void TDrawOpenGL::DesenhaElipses(){
@@ -1655,7 +2037,16 @@ void TDrawOpenGL::DesenhaPrevia(){
 	if(Cliques.empty())
 		return;
 
+	// os cliques guardam o ponto do mundo: aparecem onde ele esta na tela agora
+	// (a visao pode ter girado depois do clique)
 	std::vector<PontoTela> Pontos(Cliques);
+	for(size_t k=0;k<Pontos.size();k++)
+		if(Pontos[k].TemMundo){
+			long double s[3];
+			ParaTela(Pontos[k].Mundo,s);
+			Pontos[k].h=s[0];
+			Pontos[k].v=s[1];
+		}
 	if(TemCursor)
 		Pontos.push_back(Cursor);
 
@@ -1666,14 +2057,55 @@ void TDrawOpenGL::DesenhaPrevia(){
 	glColor3f(1.0f,0.85f,0.2f);
 
 	if(RGFigura->ItemIndex==FiguraElipse){
-		if(Pontos.size()>=2){
+		if(Pontos.size()==2){
+			// centro e ponta do eixo A: o eixo e um circulo de referencia
 			const long double R=std::hypot(Pontos[1].h-Pontos[0].h,Pontos[1].v-Pontos[0].v);
+			glBegin(GL_LINES);
+			glVertex2d((double)Pontos[0].h,(double)Pontos[0].v);
+			glVertex2d((double)Pontos[1].h,(double)Pontos[1].v);
+			glEnd();
+			glEnable(GL_LINE_STIPPLE);
+			glLineStipple(1,0x0F0F);
 			glBegin(GL_LINE_LOOP);
 			for(int i=0;i<PontosElipse-1;i++){
 				const long double t=i*(2*M_PI/(PontosElipse-1));
 				glVertex2d((double)(Pontos[0].h+R*std::cos(t)),(double)(Pontos[0].v+R*std::sin(t)));
 			}
 			glEnd();
+			glDisable(GL_LINE_STIPPLE);
+		}else if(Pontos.size()>=3){
+			// a elipse no espaco pelos tres pontos, vista na tela
+			long double W[3][3];
+			for(int k=0;k<3;k++)
+				TelaParaMundo(Pontos[k],W[k]);
+			long double A,B,G[3][3];
+			const auto NaTela=[this](const long double p[3]){
+				long double s[3];
+				ParaTela(p,s);
+				glVertex2d((double)s[0],(double)s[1]);
+			};
+			glBegin(GL_LINES);
+			NaTela(W[0]);
+			NaTela(W[1]);
+			glEnd();
+			if(ElipsePorTresPontos(W[0],W[1],W[2],A,B,G)){
+				glBegin(GL_LINE_LOOP);
+				for(int i=0;i<PontosElipse-1;i++){
+					const long double t=i*(2*M_PI/(PontosElipse-1));
+					const long double ca=A*std::cos(t),sb=B*std::sin(t);
+					const long double p[3]={W[0][0]+ca*G[0][0]+sb*G[0][1],
+											W[0][1]+ca*G[1][0]+sb*G[1][1],
+											W[0][2]+ca*G[2][0]+sb*G[2][1]};
+					NaTela(p);
+				}
+				glEnd();
+				// o eixo B
+				const long double PB[3]={W[0][0]+B*G[0][1],W[0][1]+B*G[1][1],W[0][2]+B*G[2][1]};
+				glBegin(GL_LINES);
+				NaTela(W[0]);
+				NaTela(PB);
+				glEnd();
+			}
 		}
 	}else{
 		glBegin(GL_LINE_STRIP);
@@ -1854,6 +2286,8 @@ void TDrawOpenGL::Desenha(){
 	glMatrixMode(GL_MODELVIEW);
 	glLoadIdentity();
 
+	ConfiguraLuz();				// a luz fica presa a camera: e posta antes da visao
+
 	if(ChkPerspectiva->Checked){
 		// distancia em que a perspectiva mostra a mesma escala da visao 2D
 		const double Distancia=MeioA/std::tan(22.5*M_PI/180);
@@ -1866,6 +2300,11 @@ void TDrawOpenGL::Desenha(){
 		glOrtho(-MeioL,MeioL,-MeioA,MeioA,-1e6,1e6);
 		glMatrixMode(GL_MODELVIEW);
 	}
+
+	// lancamento: a origem do desenho vai para o ponto da trajetoria. A tela
+	// 1920x1080 do EixoXY e esticada na area do OpenGL (y para baixo).
+	if(Lancando)
+		glTranslated((LancX-0.5)*Largura/(double)Escala,(0.5-LancY)*Altura/(double)Escala,0);
 
 	// matriz da visao (M = V*R) na ordem de colunas do OpenGL
 	long double M[3][3];
@@ -1915,6 +2354,10 @@ void __fastcall TDrawOpenGL::FormMouseDown(TObject *Sender, TMouseButton Button,
 {
 	if(!NaAreaGL(Y))
 		return;
+	if(Lancando){
+		Status(L"Lançamento em andamento (Esc interrompe)");
+		return;
+	}
 
 	ActiveControl=NULL;					// sai dos campos de texto: o Ctrl+Z volta a ser do desenho
 
@@ -1936,18 +2379,8 @@ void __fastcall TDrawOpenGL::FormMouseDown(TObject *Sender, TMouseButton Button,
 	if(EditandoVertices()){
 		VerticeFigura V;
 		if(AchaVertice(X,Y,V,NULL,true)){
-			Arrastando=true;
-			VerticeAtivo=V;
-			EstadoAntesArraste=CapturaEstado();
-			ArrasteMoveu=false;
-			PosicaoVertice(V,InicioArraste);
-			long double s[3];
-			ParaTela(InicioArraste,s);
-			ProfArraste=s[2];				// o vertice anda no plano da tela
-			MouseCapture=true;				// o MouseUp chega mesmo fora da janela
+			ComecaArrasteVertice(V,X,Y);
 			SelecionaFigura(V.Tipo,V.Indice);
-			CursorDoMouse(crSizeAll);
-			Status(NomeVertice(V)+": arraste para mudar a posicao (Esc desfaz)");
 		}else
 			Status("Nenhum vertice aqui: clique num ponto de uma figura selecionada");
 		Desenha();
@@ -1955,14 +2388,60 @@ void __fastcall TDrawOpenGL::FormMouseDown(TObject *Sender, TMouseButton Button,
 	}
 
 	// selecionando figuras o clique marca e o arraste abre um retangulo: nao desenha
+	// apertar numa figura ja selecionada e arrastar move a selecao inteira
 	if(ChkSelecionar->Checked){
+		// apertar num vertice de uma figura selecionada arrasta so o vertice
+		VerticeFigura V;
+		if(AchaVertice(X,Y,V,NULL,true)){
+			ComecaArrasteVertice(V,X,Y);
+			Desenha();
+			return;
+		}
+		ItemFigura Item;
+		if((!Colecao.empty())&&AchaFigura(X,Y,Item)&&(PosicaoNaColecao(Item)>=0)){
+			MovendoSelecao=true;
+			SelecaoMoveu=false;
+			InicioMoverX=X;
+			InicioMoverY=Y;
+			InicioMover=TelaDoMouse(X,Y);
+			TotalMovido[0]=TotalMovido[1]=TotalMovido[2]=0;
+			EstadoAntesArraste=CapturaEstado();
+			// a ancora do encaixe: o vertice da selecao mais perto do clique
+			VerticesDasFiguras(Colecao,VerticesDaColecao);
+			TemAncora=false;
+			long double Melhor=0;
+			for(size_t k=0;k<VerticesDaColecao.size();k++){
+				long double p[3],s[3],px,py;
+				PosicaoVertice(VerticesDaColecao[k],p);
+				ParaTela(p,s);
+				PixelDaTela(s[0],s[1],px,py);
+				const long double d2=(px-X)*(px-X)+(py-Y)*(py-Y);
+				if((!TemAncora)||(d2<Melhor)){
+					Melhor=d2;
+					AncoraMover[0]=p[0];
+					AncoraMover[1]=p[1];
+					AncoraMover[2]=p[2];
+					TemAncora=true;
+				}
+			}
+			MouseCapture=true;
+			CursorDoMouse(crSizeAll);
+			return;
+		}
 		SelecionandoRet=true;
 		RetInicio=RetFim=TelaDoMouse(X,Y);
 		MouseCapture=true;
 		return;
 	}
 
-	Cliques.push_back(PontoComEncaixe(X,Y));
+	// o ponto do mundo fica guardado no clique: trocar o "fixo" ou girar a visao
+	// antes do proximo clique tira a figura do plano da tela (elipse girada no espaco)
+	PontoTela Clique=PontoComEncaixe(X,Y);
+	if(!Clique.TemMundo){
+		TelaParaMundo(Clique,Clique.Mundo);
+		Clique.TemMundo=true;
+	}
+	Cliques.push_back(Clique);
 
 	const EstadoDesenho Antes=CapturaEstado();
 	bool Gravou=false;
@@ -1980,10 +2459,17 @@ void __fastcall TDrawOpenGL::FormMouseDown(TObject *Sender, TMouseButton Button,
 			}
 			break;
 		case FiguraElipse:
-			if(Cliques.size()==2){
-				GravaElipse();
-				Gravou=true;
-			}
+			if(Cliques.size()==3){
+				if(GravaElipse())
+					Gravou=true;
+				else{
+					Cliques.pop_back();		// espera outro terceiro clique
+					Status("O terceiro ponto (largura B) precisa ficar fora da reta do eixo A");
+				}
+			}else if(Cliques.size()==2)
+				Status("Elipse: agora clique na largura (eixo B)");
+			else
+				Status("Elipse: agora clique na ponta do eixo A");
 			break;
 		default:
 			Cliques.clear();
@@ -1998,6 +2484,9 @@ void __fastcall TDrawOpenGL::FormMouseDown(TObject *Sender, TMouseButton Button,
 
 void __fastcall TDrawOpenGL::FormMouseMove(TObject *Sender, TShiftState Shift, int X, int Y)
 {
+	if(Lancando)
+		return;					// o timer redesenha; a posicao do mouse nao vale no voo
+
 	if(Girando){
 		// horizontal gira em volta de Yo (Beta) e vertical em volta de Xo (Alpha)
 		long double ABT[3];
@@ -2012,9 +2501,14 @@ void __fastcall TDrawOpenGL::FormMouseMove(TObject *Sender, TShiftState Shift, i
 	}
 
 	if(Arrastando){
+		// ate 4 pixels ainda e um clique: o vertice nao sai do lugar
+		if((!ArrasteComecou)&&(std::abs(X-InicioMoverX)<4)&&(std::abs(Y-InicioMoverY)<4))
+			return;
+		ArrasteComecou=true;
 		// o vertice vai para o mouse, com a profundidade de quando foi clicado
-		// (ou para o vertice de outra figura em que encaixou)
-		Cursor=PontoComEncaixe(X,Y,&VerticeAtivo);
+		// (ou para o vertice de outra figura em que encaixou), e os juntos com ele
+		TemCursor=true;
+		Cursor=PontoComEncaixe(X,Y,&VerticesJuntos);
 		long double P[3];
 		if(Cursor.TemMundo){
 			P[0]=Cursor.Mundo[0];
@@ -2022,10 +2516,48 @@ void __fastcall TDrawOpenGL::FormMouseMove(TObject *Sender, TShiftState Shift, i
 			P[2]=Cursor.Mundo[2];
 		}else
 			DaTela(Cursor.h,Cursor.v,ProfArraste,P);
-		MoveVertice(VerticeAtivo,P);
+		for(size_t k=0;k<VerticesJuntos.size();k++)
+			MoveVertice(VerticesJuntos[k],P);
 		ArrasteMoveu=true;
 		Status(NomeVertice(VerticeAtivo)+Format(":  Xo=%.1f  Yo=%.1f  Zo=%.1f",
 			ARRAYOFCONST(((double)P[0],(double)P[1],(double)P[2]))));
+		Desenha();
+		return;
+	}
+
+	if(MovendoSelecao){
+		// ate 4 pixels ainda e um clique (marca/desmarca); depois a selecao segue o
+		// mouse no plano da tela, cada figura com a profundidade que tinha
+		if((!SelecaoMoveu)&&(std::abs(X-InicioMoverX)<4)&&(std::abs(Y-InicioMoverY)<4))
+			return;
+		const PontoTela P=TelaDoMouse(X,Y);
+		const long double dh=P.h-InicioMover.h,dv=P.v-InicioMover.v;
+		long double Total[3];
+		DaTela(dh,dv,0,Total);
+		// com o Encaixar, a ancora gruda no vertice de uma figura fora da selecao
+		// e a selecao inteira vai junto (pode mudar a profundidade dela)
+		TemCursor=true;
+		Cursor.TemMundo=false;
+		if(TemAncora&&ChkEncaixe->Checked){
+			long double s[3],px,py;
+			ParaTela(AncoraMover,s);
+			PixelDaTela(s[0]+dh,s[1]+dv,px,py);
+			VerticeFigura V;
+			if(AchaVertice((int)std::floor(px+0.5L),(int)std::floor(py+0.5L),V,&VerticesDaColecao)){
+				PosicaoVertice(V,Cursor.Mundo);
+				for(int k=0;k<3;k++)
+					Total[k]=Cursor.Mundo[k]-AncoraMover[k];
+				Cursor.TemMundo=true;
+			}
+		}
+		const long double d[3]={Total[0]-TotalMovido[0],Total[1]-TotalMovido[1],Total[2]-TotalMovido[2]};
+		MoveFiguras(Colecao,d);
+		for(int k=0;k<3;k++)
+			TotalMovido[k]=Total[k];
+		SelecaoMoveu=true;
+		Status(Format("Movendo %d figuras:  dXo=%.1f  dYo=%.1f  dZo=%.1f%s  (Esc desfaz)",
+			ARRAYOFCONST(((int)Colecao.size(),(double)TotalMovido[0],(double)TotalMovido[1],(double)TotalMovido[2],
+			UnicodeString(Cursor.TemMundo? L"  encaixado" : L"")))));
 		Desenha();
 		return;
 	}
@@ -2045,8 +2577,8 @@ void __fastcall TDrawOpenGL::FormMouseMove(TObject *Sender, TShiftState Shift, i
 		return;
 	}
 
-	// editando vertices: mao em cima de um vertice
-	if(EditandoVertices()){
+	// editando vertices ou selecionando: mao em cima de um vertice das selecionadas
+	if(VerticesVisiveis()){
 		TemVerticeSobMouse=AchaVertice(X,Y,VerticeSobMouse,NULL,true);
 		CursorDoMouse(TemVerticeSobMouse? crHandPoint : crDefault);
 	}
@@ -2073,6 +2605,24 @@ void __fastcall TDrawOpenGL::FormMouseUp(TObject *Sender, TMouseButton Button, T
 	if(Button==mbRight)
 		Girando=false;
 
+	if((Button==mbLeft)&&MovendoSelecao){
+		MovendoSelecao=false;
+		MouseCapture=false;
+		CursorDoMouse(crDefault);
+		Cursor.TemMundo=false;
+		if(SelecaoMoveu){
+			EmpilhaDesfazer(EstadoAntesArraste);
+			AtualizaListaFiguras();			// a lista e o painel de edicao com a posicao nova
+			Status(Format("%d figuras movidas (%.2f; %.2f; %.2f)",
+				ARRAYOFCONST(((int)Colecao.size(),(double)TotalMovido[0],(double)TotalMovido[1],(double)TotalMovido[2]))));
+		}else{								// nao arrastou: e um clique, desmarca a figura
+			RetInicio=RetFim=TelaDoMouse(X,Y);
+			TerminaSelecao(X,Y);
+		}
+		SelecaoMoveu=false;
+		Desenha();
+	}
+
 	if((Button==mbLeft)&&SelecionandoRet){
 		SelecionandoRet=false;
 		MouseCapture=false;
@@ -2086,10 +2636,16 @@ void __fastcall TDrawOpenGL::FormMouseUp(TObject *Sender, TMouseButton Button, T
 		MouseCapture=false;
 		CursorDoMouse(crHandPoint);
 		Cursor.TemMundo=false;
-		if(ArrasteMoveu)
+		if(ArrasteMoveu){
 			EmpilhaDesfazer(EstadoAntesArraste);
-		AtualizaListaFiguras();			// a lista e o painel de edicao com a posicao nova
-		Status(NomeVertice(VerticeAtivo)+" movido");
+			AtualizaListaFiguras();			// a lista e o painel de edicao com a posicao nova
+			Status(NomeVertice(VerticeAtivo)+" movido");
+		}else if(ChkSelecionar->Checked){	// nao arrastou: e um clique, marca/desmarca a figura
+			RetInicio=RetFim=TelaDoMouse(X,Y);
+			TerminaSelecao(X,Y);
+		}
+		VerticesJuntos.clear();
+		InicioJuntos.clear();
 		Desenha();
 	}
 }
@@ -2117,14 +2673,35 @@ void __fastcall TDrawOpenGL::FormKeyDown(TObject *Sender, WORD &Key, TShiftState
 	if(Key!=VK_ESCAPE)
 		return;
 
-	if(Arrastando){				// Esc no arraste: o vertice volta para onde estava
-		MoveVertice(VerticeAtivo,InicioArraste);
+	if(Lancando){				// Esc no lancamento: o desenho volta para a partida
+		TerminaLancamento(false);
+		Status(L"Lançamento interrompido");
+		return;
+	}
+
+	if(Arrastando){				// Esc no arraste: os vertices voltam para onde estavam
+		for(size_t k=0;k<VerticesJuntos.size();k++)
+			MoveVertice(VerticesJuntos[k],InicioJuntos[k].data());
+		VerticesJuntos.clear();
+		InicioJuntos.clear();
 		Arrastando=false;
 		MouseCapture=false;
 		CursorDoMouse(crDefault);
 		AtualizaListaFiguras();
 		Cursor.TemMundo=false;
 		Status("Arraste desfeito");
+		Desenha();
+		return;
+	}
+	if(MovendoSelecao){			// Esc movendo: a selecao volta para onde estava
+		const long double Volta[3]={-TotalMovido[0],-TotalMovido[1],-TotalMovido[2]};
+		MoveFiguras(Colecao,Volta);
+		MovendoSelecao=SelecaoMoveu=false;
+		Cursor.TemMundo=false;
+		MouseCapture=false;
+		CursorDoMouse(crDefault);
+		AtualizaListaFiguras();
+		Status("Movimento desfeito");
 		Desenha();
 		return;
 	}
@@ -2146,7 +2723,7 @@ void __fastcall TDrawOpenGL::RGFiguraClick(TObject *Sender)
 	static const wchar_t *Dica[]={
 		L"Linha: clique no inicio e no fim",
 		L"Quadrilatero: clique nos 4 cantos, em volta do contorno",
-		L"Elipse: clique no centro e depois na borda"
+		L"Elipse: clique no centro, na ponta do eixo A e na largura B. Encaixe nos vertices ou troque o fixo entre os cliques para girar no espaco"
 	};
 	if((RGFigura->ItemIndex>=0)&&(RGFigura->ItemIndex<3))
 		Status(Dica[RGFigura->ItemIndex]);
@@ -2262,14 +2839,130 @@ void __fastcall TDrawOpenGL::BtnAbrirDENClick(TObject *Sender)
 	Status(Resposta);
 }
 
+// so as figuras selecionadas: copias girando em volta do eixo Zo do mundo
 void __fastcall TDrawOpenGL::BtnDupTetaClick(TObject *Sender)
 {
-	Duplica(GiroNoPlanoDaTela);
+	DuplicaSelecao(2,PassoGiro);
 }
 
+// desloca as figuras selecionadas de (dXo, dYo, dZo): leva para outra posicao no espaco
+void __fastcall TDrawOpenGL::BtnMoverClick(TObject *Sender)
+{
+	std::vector<ItemFigura> Alvos;
+	AlvosDaSelecao(Alvos);
+	if(Alvos.empty()){
+		Status("Selecione as figuras (ou escolha uma na lista) para mover");
+		return;
+	}
+	double dx,dy,dz;
+	if((!LeNumero(EdtMoverXo->Text,dx))||(!LeNumero(EdtMoverYo->Text,dy))||(!LeNumero(EdtMoverZo->Text,dz))){
+		Status("Digite numeros em dXo, dYo e dZo");
+		return;
+	}
+	if((dx==0)&&(dy==0)&&(dz==0)){
+		Status("Digite um deslocamento diferente de zero");
+		return;
+	}
+	const long double d[3]={dx,dy,dz};
+	const EstadoDesenho Antes=CapturaEstado();
+	MoveFiguras(Alvos,d);
+	EmpilhaDesfazer(Antes);
+	AtualizaListaFiguras();
+	Desenha();
+	Status(Format("%d figuras movidas (%.2f; %.2f; %.2f)",ARRAYOFCONST(((int)Alvos.size(),dx,dy,dz))));
+}
+
+// so as figuras selecionadas: copias girando em volta do eixo Xo do mundo
 void __fastcall TDrawOpenGL::BtnDupAlphaClick(TObject *Sender)
 {
-	Duplica(GiroNoEixoHorizontal);
+	DuplicaSelecao(0,PassoGiro);
+}
+
+//---------------------------------------------------------------------------
+// Lancamento (o mesmo do BtnLancar do EixoXY)
+//---------------------------------------------------------------------------
+
+void __fastcall TDrawOpenGL::BtnLancarClick(TObject *Sender)
+{
+	double Vo,Angulo;
+	if((!LeNumero(EdtVelocidade->Text,Vo))||(!LeNumero(EdtAngulo->Text,Angulo))){
+		ShowMessage("Preencha os Campos velocidade e Angulo");
+		return;
+	}
+
+	// so guarda a partida se nao houver um lancamento em andamento
+	if(!Lancando)
+		Desenho[0].GetAlpha_B_T(ABT_Partida);
+
+	Vo_Lancamento=Vo;
+	Angulo_Lancamento=Angulo*M_PI/180;
+	Arrastando=MovendoSelecao=SelecionandoRet=Girando=false;
+	MouseCapture=false;
+	TemCursor=false;
+	Cliques.clear();
+	ActiveControl=NULL;
+	Inicio_Lancamento=GetTickCount64();
+	Lancando=true;
+	TmrLancamento->Enabled=true;
+	Lancamento();							// posicao e giro de partida (t=0)
+}
+
+void __fastcall TDrawOpenGL::ChkIluminacaoClick(TObject *Sender)
+{
+	Status(ChkIluminacao->Checked? L"Iluminação ligada: as faces mostram luz e sombra"
+								 : L"Iluminação desligada: cores chapadas");
+	Desenha();
+}
+
+void __fastcall TDrawOpenGL::TmrLancamentoTimer(TObject *Sender)
+{
+	// o timer so e desligado no TerminaLancamento (fim, Esc ou desenho novo)
+	if(Lancando)
+		Lancamento();
+}
+
+// Mesma trajetoria do TEixoXY::Lancamento, em pixels de uma tela 1920x1080:
+//     x = 400 + Vo*cos(Angulo)*t        y = 700 - (Vo*sin(Angulo)*t - 10*t*t/2)
+// com t subindo 0,03 a cada 16 ms (o Tempo_Draw do EixoXY) ate 30, e Alpha, Beta
+// e Teta subindo PI/150 por passo. O t vem do relogio, como no Render, entao a
+// velocidade nao depende do intervalo do timer.
+void TDrawOpenGL::Lancamento(){
+
+	const long double Passo_t=0.03L;		// t por passo do EixoXY
+	const long double Passo_ms=16.0L;		// intervalo do Tempo_Draw do EixoXY
+
+	const long double t=(long double)(GetTickCount64()-Inicio_Lancamento)*(Passo_t/Passo_ms);
+	if(t>=30){
+		TerminaLancamento(true);
+		return;
+	}
+
+	const long double x=400+Vo_Lancamento*std::cos(Angulo_Lancamento)*t;
+	const long double y=700-(Vo_Lancamento*std::sin(Angulo_Lancamento)*t-(10*t*t)/2.0L);
+	LancX=x/1920.0L;
+	LancY=y/1080.0L;
+
+	const long double Giro=(t/Passo_t)*(M_PI/150);
+	long double ABT[3];
+	for(int k=0;k<3;k++)
+		ABT[k]=ABT_Partida[k]+Giro;
+	Desenho[0].SetAlpha_B_T(ABT);
+
+	Status(Format(L"Lançamento: t=%.2f  x=%.0f  y=%.0f  (Esc interrompe)",
+		ARRAYOFCONST(((double)t,(double)x,(double)y))));
+	Desenha();
+}
+
+// volta o desenho para a posicao e os angulos de antes do lancamento
+void TDrawOpenGL::TerminaLancamento(bool Mensagem){
+	TmrLancamento->Enabled=false;			// para o timer antes da mensagem
+	Lancando=false;
+	Desenho[0].SetAlpha_B_T(ABT_Partida);
+	Desenha();
+	if(Mensagem){
+		Status(L"Fim do Lançamento");
+		ShowMessage(L"Fim do Lançamento...!");
+	}
 }
 
 // escolher uma figura na lista: ela fica destacada no desenho
@@ -2297,7 +2990,7 @@ void __fastcall TDrawOpenGL::ChkSelecionarClick(TObject *Sender)
 	else if(ChkPerspectiva->Checked)
 		Status("Desmarque Visualizar 3D para selecionar figuras");
 	else
-		Status("Clique nas figuras ou arraste um retangulo em volta delas");
+		Status("Clique nas figuras ou arraste um retangulo em volta delas. Arraste um vertice das selecionadas para move-lo (encaixa nos outros)");
 }
 
 void __fastcall TDrawOpenGL::BtnLimparSelecaoClick(TObject *Sender)
